@@ -23,6 +23,11 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader, random_split
 from torchvision import transforms
 from PIL import Image
+
+try:
+    from training_pipeline.pairing_utils import resolve_tile_mask_name
+except ImportError:
+    from pairing_utils import resolve_tile_mask_name
 from tqdm import tqdm
 import glob
 import re
@@ -76,10 +81,7 @@ class SegmentationDataset(Dataset):
                 pairs.append((img_path, mask_path))
                 continue
                 
-            base_match = re.match(r'(.+)_\d+-of-\d+(_[^_]+)?\.tif$', img_name)
-            if base_match:
-                base_name = base_match.group(1)
-                mask_name_alt = f"{base_name}_concatenated_ndwi_mask_{img_name.split('_')[-2]}_{img_name.split('_')[-1]}"
+            if mask_name_alt := resolve_tile_mask_name(img_name):
                 mask_path_alt = os.path.join(self.data_dir, mask_name_alt)
                 if os.path.exists(mask_path_alt):
                     pairs.append((img_path, mask_path_alt))
