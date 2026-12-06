@@ -40,6 +40,12 @@ from rasterio.transform import from_bounds
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from load_config import load_config, get_tile_images_output_folder, get_augment_tiles_output_folder
 
+def _is_original_image_tile(file_path):
+    """Return True if the file basename is an unaugmented image tile (not a mask or augmented tile)."""
+    filename = os.path.basename(file_path)
+    return "mask" not in filename and not any(x in filename for x in ["_rot", "_flip"])
+
+
 def _augment_and_write_tiff(image_data, output_path, rotation_angle, flip=False, profile=None):
     """
     Helper function to rotate and/or flip TIFF image and write to file
@@ -155,11 +161,8 @@ def augment_tiles(tile_path, output_path, max_tiles=None):
     
     # Get all image files (TIFF format: *_01-of-110.tif to *_110-of-110.tif)
     image_files = glob.glob(os.path.join(tile_path, "*_*-of-*.tif"))
-    # Filter out mask files (containing "mask" in filename)
-    image_files = [f for f in image_files if "mask" not in f]
-    
-    # Filter out already augmented files
-    image_files = [f for f in image_files if not any(x in f for x in ["_rot", "_flip"])]
+    # Filter out mask and already augmented files using basename only
+    image_files = [f for f in image_files if _is_original_image_tile(f)]
     
     # Sort all image files for consistent processing
     image_files = sorted(image_files)
@@ -310,8 +313,7 @@ if __name__ == '__main__':
     
     # Check if there are any image tiles to process
     image_files = glob.glob(os.path.join(tiles_dir, "*_*-of-*.tif"))
-    # Filter out mask files
-    image_files = [f for f in image_files if "mask" not in f]
+    image_files = [f for f in image_files if _is_original_image_tile(f)]
     
     if not image_files:
         print(f"No TIFF image tiles found in {tiles_dir}")
