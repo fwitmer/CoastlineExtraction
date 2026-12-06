@@ -35,6 +35,15 @@ SIGMA_X = 6      # Standard deviation in X direction
 SIGMA_Y = 6      # Standard deviation in Y direction
 
 MAJORITY_THRESHOLD = 0.05  # 5% of windows need to classify as water (lower threshold for better detection)
+WINDOW_NODATA_VALUE = -9999.0
+
+
+def _scale_ndwi_window(out_image, nodata_value=WINDOW_NODATA_VALUE):
+    """Scale a float NDWI window to uint8 while preserving a valid-pixel mask before casting."""
+    valid_mask = out_image != nodata_value
+    scaled = np.clip((out_image * 127.0) + 128.0, 0, 255).astype(np.uint8)
+    scaled[~valid_mask] = 0
+    return scaled, valid_mask.astype(np.uint8)
 
 
 def get_ndwi_label(image_path, points_path, ksize=100, blurring=True, out_dir="result_ndwi_labels"):
@@ -150,19 +159,15 @@ def get_ndwi_label(image_path, points_path, ksize=100, blurring=True, out_dir="r
                     
                     # Check if the point's buffer intersects with the raster's bounds before masking
                     if buffer.intersects(raster_bounds_geom):
-                        out_image, out_transform = mask(dataset, shapes=[buffer], nodata=-1, crop=False)
-                        out_image = out_image[0]
-                        out_image = (out_image * 127) + 128
-                        out_image = out_image.astype(np.uint8)
-                        
-                        out_image_clipped, out_transform_clipped = mask(dataset, shapes=[buffer], nodata=-1, crop=True)
-                        out_image_clipped = out_image_clipped[0]
-                        out_image_clipped = (out_image_clipped * 127) + 128
-                        out_image_clipped = out_image_clipped.astype(np.uint8)
-                        
-                        # Create mask array: 1 for pixels within the sliding window, 0 elsewhere
-                        mask_array = np.zeros_like(out_image, dtype=np.uint8)
-                        mask_array[out_image != -1] = 1  # Set to 1 where we have valid data (not nodata)
+                        out_image_raw, out_transform = mask(
+                            dataset, shapes=[buffer], nodata=WINDOW_NODATA_VALUE, crop=False
+                        )
+                        out_image, mask_array = _scale_ndwi_window(out_image_raw[0])
+
+                        out_image_clipped_raw, out_transform_clipped = mask(
+                            dataset, shapes=[buffer], nodata=WINDOW_NODATA_VALUE, crop=True
+                        )
+                        out_image_clipped, _ = _scale_ndwi_window(out_image_clipped_raw[0])
 
                         # Skip buffering windows that are partly or wholly out of the NDWI image
                         if out_image_clipped.shape[0] < 200 or out_image_clipped.shape[1] < 200:
@@ -180,7 +185,9 @@ def get_ndwi_label(image_path, points_path, ksize=100, blurring=True, out_dir="r
                             # Only use valid thresholds (not exactly 0.0 or 1.0 which indicate failure)
                             if threshold_clipped != 0.0 and threshold_clipped != 1.0:
                                 otsu_thresholds_clipped.append(threshold_clipped)
-                                threshold_window = np.where(out_image >= threshold_clipped, 1, 0).astype(np.uint8)
+                                threshold_window = np.where(
+                                    (mask_array == 1) & (out_image >= threshold_clipped), 1, 0
+                                ).astype(np.uint8)
                             else:
                                 # Skip this window if threshold is invalid
                                 skipped += 1
