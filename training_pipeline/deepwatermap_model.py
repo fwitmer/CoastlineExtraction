@@ -15,6 +15,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+try:
+    from training_pipeline.pairing_utils import resolve_tile_mask_name
+except ImportError:
+    from pairing_utils import resolve_tile_mask_name
+
 class BCEDiceLoss(nn.Module):
     """
     Combined Binary Cross Entropy and Dice Loss for coastal boundary segmentation.
@@ -180,19 +185,12 @@ class SegmentationDataset4Chan(Dataset):
                 pairs.append((img_path, mask_path_alt1))
                 continue
                 
-            # Pattern 3: regex base match
-            base_match = re.match(r'(.+)_\d+-of-\d+(_[^_]+)?\.tif$', img_name)
-            if base_match:
-                base_name = base_match.group(1)
-                suffix = base_match.group(2) if base_match.group(2) else ""
-                parts = img_name.replace('.tif', '').split('_')
-                tile_str = [p for p in parts if "-of-" in p]
-                if tile_str:
-                    mask_name_alt2 = f"{base_name}_concatenated_ndwi_mask_{tile_str[0]}{suffix}.tif"
-                    mask_path_alt2 = os.path.join(self.data_dir, mask_name_alt2)
-                    if os.path.exists(mask_path_alt2):
-                        pairs.append((img_path, mask_path_alt2))
-                        continue
+            # Pattern 3: tiled image/mask match (supports multi-underscore suffixes like _rot90_flip)
+            if mask_name_alt2 := resolve_tile_mask_name(img_name):
+                mask_path_alt2 = os.path.join(self.data_dir, mask_name_alt2)
+                if os.path.exists(mask_path_alt2):
+                    pairs.append((img_path, mask_path_alt2))
+                    continue
         print(f"Found {len(pairs)} 4-channel image-mask pairs in {self.data_dir}")
         return pairs
 
