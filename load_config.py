@@ -30,25 +30,37 @@ def load_config(config_path=CONFIG_PATH):
     with open(config_path, 'r') as f:
         return json.load(f)
 
+def _get_indexed_path(config, folder_key, files_key, index=0):
+    """Return a configured file path by index with explicit bounds validation."""
+    files = config[files_key]
+    if not files:
+        raise IndexError(f"'{files_key}' is empty; cannot access index {index}.")
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0 or index >= len(files):
+        raise IndexError(
+            f"Index {index} out of range for '{files_key}' (valid range: 0 to {len(files) - 1})."
+        )
+    return os.path.join(os.path.dirname(__file__), config[folder_key], files[index])
+
+
 def get_image_path(config, index=0):
     """Get the full path to an image file by index."""
-    return os.path.join(os.path.dirname(__file__), config['image_folder'], config['image_files'][index])
+    return _get_indexed_path(config, 'image_folder', 'image_files', index)
 
 def get_raw_data_path(config, index=0):
     """Get the full path to a raw data file by index."""
-    return os.path.join(os.path.dirname(__file__), config['raw_data_folder'], config['raw_data_files'][index])
+    return _get_indexed_path(config, 'raw_data_folder', 'raw_data_files', index)
 
 def get_shapefile_path(config, index=0):
     """Get the full path to a shapefile by index."""
-    return os.path.join(os.path.dirname(__file__), config['shapefile_folder'], config['shapefiles'][index])
+    return _get_indexed_path(config, 'shapefile_folder', 'shapefiles', index)
 
 def get_ground_truth_path(config, index=0):
     """Get the full path to a ground truth file by index."""
-    return os.path.join(os.path.dirname(__file__), config['ground_truth_folder'], config['ground_truth_files'][index])
+    return _get_indexed_path(config, 'ground_truth_folder', 'ground_truth_files', index)
 
 def get_aligned_data_path(config, index=0):
     """Get the full path to an aligned data file by index."""
-    return os.path.join(os.path.dirname(__file__), config['aligned_data_folder'], config['aligned_data_files'][index])
+    return _get_indexed_path(config, 'aligned_data_folder', 'aligned_data_files', index)
 
 def get_aligned_data_folder(config):
     """Get the full path to the aligned data folder."""
