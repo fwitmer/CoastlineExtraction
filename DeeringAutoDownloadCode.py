@@ -136,10 +136,6 @@ def validate_and_compare_dates(start_date, end_date): #(*NEW*)
         # Attempt to parse the input strings as dates in the format "yyyy-mm-dd"
         start_date = datetime.strptime(start_date, '%Y-%m-%d')
         end_date = datetime.strptime(end_date, '%Y-%m-%d')
-        
-        # Attempt to parse the input strings as dates in the format "yyyy-mm-dd"
-        start_date = datetime.strptime(start_date_input, '%Y-%m-%d')
-        end_date = datetime.strptime(end_date_input, '%Y-%m-%d')
         print("Valid date format.")
         
         date_valid = True
