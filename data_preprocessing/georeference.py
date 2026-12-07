@@ -25,11 +25,19 @@ Outputs:
 # Output : results_georeference 
 
 
+import glob
 import os
 import shutil
-# from arosics import COREG
-import rasterio
 import sys
+
+import rasterio
+
+try:
+    from arosics import COREG
+    _AROSICS_IMPORT_ERROR = None
+except ImportError as exc:
+    COREG = None
+    _AROSICS_IMPORT_ERROR = exc
 
 # Add parent directory to path to import load_config
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,6 +69,20 @@ def check_image_extent(image_path):
         print(f"Error reading {image_path}: {e}")
         return None
 
+def _extract_shifts_px(coreg_obj):
+    """Extract (x_shift_px, y_shift_px) from an arosics.COREG instance."""
+    x_shift = getattr(coreg_obj, "x_shift_px", None)
+    y_shift = getattr(coreg_obj, "y_shift_px", None)
+    if x_shift is None or y_shift is None:
+        coreg_info = getattr(coreg_obj, "coreg_info", None) or {}
+        shifts_px = coreg_info.get("corrected_shifts_px", {}) or {}
+        if x_shift is None:
+            x_shift = shifts_px.get("x", 0.0)
+        if y_shift is None:
+            y_shift = shifts_px.get("y", 0.0)
+    return float(x_shift), float(y_shift)
+
+
 def georeference(base_image, target_image, outfile=None, force=False, output_dir=None):
     """
     Georeference a target image by aligning it to a base image using AROSICS.
@@ -79,8 +101,11 @@ def georeference(base_image, target_image, outfile=None, force=False, output_dir
     Returns:
         str: Path to the output image file.
     """
+    if COREG is None:
+        raise ImportError(
+            "arosics is required for georeferencing. Install it with `pip install arosics`."
+        ) from _AROSICS_IMPORT_ERROR
 
-    
     # Check if files exist
     if not os.path.isfile(base_image):
         raise FileNotFoundError(f"Base image not found: {base_image}")
@@ -113,7 +138,6 @@ def georeference(base_image, target_image, outfile=None, force=False, output_dir
         CR = COREG(base_image, target_image, path_out=path_out, 
                    max_shift=2,  # Very small max shift for fine-tuning
                    window_size=(128, 128),  # Smaller windows for more precise detection
-                   grid_res=50,  # Fine grid resolution
                    min_corr=0.3,  # Lower correlation threshold
                    fmt_out='GTiff')  # Ensure GTiff output
         
@@ -121,9 +145,9 @@ def georeference(base_image, target_image, outfile=None, force=False, output_dir
         CR.calculate_spatial_shifts()
         
         # Check if any significant shifts were detected
-        shifts = CR.shifts
-        if shifts and any(abs(shift) > 0.1 for shift in shifts.values()):
-            print(f"Significant shifts detected: {shifts}")
+        x_shift, y_shift = _extract_shifts_px(CR)
+        if abs(x_shift) > 0.1 or abs(y_shift) > 0.1:
+            print(f"Significant shifts detected: x={x_shift}, y={y_shift}")
             print(f"Correcting shifts for {target_filename}...")
             CR.correct_shifts()
             print(f'Successfully saved fine-tuned image as {path_out}')
@@ -139,9 +163,7 @@ def georeference(base_image, target_image, outfile=None, force=False, output_dir
         print(f"Error during fine coregistration {target_filename}: {str(e)}")
         
         if not force:
-            print(f"Since images are pre-aligned, copying original to results: {path_out}")
-            shutil.copy2(target_image, path_out)
-            return path_out
+            raise
         else:
             # Try with even more aggressive parameters if force=True
             try:
@@ -149,8 +171,8 @@ def georeference(base_image, target_image, outfile=None, force=False, output_dir
                 CR = COREG(base_image, target_image, path_out=path_out,
                           max_shift=5,  # Increased max shift
                           window_size=(64, 64),  # Very small windows
-                          grid_res=25,  # Very fine grid
-                          min_corr=0.1)  # Very low correlation threshold
+                          min_corr=0.1,  # Very low correlation threshold
+                          fmt_out='GTiff')
                 
                 CR.calculate_spatial_shifts()
                 CR.correct_shifts()
