@@ -1,20 +1,17 @@
 # import libraries
-import rasterio as rio
-from rasterio import mask
-from rasterio.plot import show
-from rasterio.mask import mask
-from rasterio.io import MemoryFile
-import shapely
-from shapely.geometry import Polygon, shape, box # added box
-import geopandas as gpd
 import os
+import sys
+
+import cv2
+import geopandas as gpd
 from matplotlib import pyplot as plt
 import numpy as np
-import cv2
+import rasterio as rio
+from rasterio.io import MemoryFile
+from rasterio.mask import mask
+from shapely.geometry import Polygon, shape, box
 
 # Add import for check_crs
-import sys
-import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.check_crs import check_crs, crs_match
 
@@ -35,6 +32,16 @@ SIGMA_X = 6      # Standard deviation in X direction
 SIGMA_Y = 6      # Standard deviation in Y direction
 
 MAJORITY_THRESHOLD = 0.05  # 5% of windows need to classify as water (lower threshold for better detection)
+
+
+def compute_ndwi(green, nir):
+    """Compute NDWI safely without divide-by-zero warnings or NaN values."""
+    green_f = green.astype(np.float32, copy=False)
+    nir_f = nir.astype(np.float32, copy=False)
+    denom = green_f + nir_f
+    ndwi = np.zeros_like(denom, dtype=np.float32)
+    np.divide(green_f - nir_f, denom, out=ndwi, where=denom != 0)
+    return ndwi
 
 
 def get_ndwi_label(image_path, points_path, ksize=100, blurring=True, out_dir="result_ndwi_labels"):
@@ -75,11 +82,8 @@ def get_ndwi_label(image_path, points_path, ksize=100, blurring=True, out_dir="r
         green = src_raster.read(2).astype(np.float32)  # Get the green band
         nir_num = src_raster.count  # Adjusting NIR band to 4 or 5 band images
         nir = src_raster.read(nir_num).astype(np.float32)  # Get NIR band
-        
-        np.seterr(divide='ignore', invalid='ignore')
-        
-        ndwi = (green - nir) / (green + nir)  # NDWI equation
-        ndwi[np.isnan(ndwi)] = 0  # Sets any NaN values in the NDWI array to 0. (Dividing by zero => NaN pixels)
+
+        ndwi = compute_ndwi(green, nir)
         ndwi_profile = src_raster.profile  # Copies the image profile (metadata).
         
         # Apply Gaussian blur
