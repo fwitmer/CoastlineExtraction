@@ -15,7 +15,38 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from load_config import load_config, get_training_config, get_model_save_path
 from train_unet import UNet, AttentionUNet, ClassicUNet
 
-def load_trained_model(model_path, device="cuda", model_type="auto"):
+def _resolve_n_channels(checkpoint, state_dict, n_channels=None):
+    """Resolve input channel count from explicit arg, checkpoint metadata, or weights."""
+    if n_channels is not None:
+        return int(n_channels)
+
+    if isinstance(checkpoint, dict):
+        for key in ("n_channels", "in_channels"):
+            if checkpoint.get(key) is not None:
+                return int(checkpoint[key])
+        cfg = checkpoint.get("config")
+        if isinstance(cfg, dict):
+            for key in ("n_channels", "in_channels"):
+                if cfg.get(key) is not None:
+                    return int(cfg[key])
+
+    if isinstance(state_dict, dict):
+        for key, tensor in state_dict.items():
+            if key.startswith("down1.") and key.endswith(".weight") and getattr(tensor, "ndim", 0) == 4:
+                return int(tensor.shape[1])
+
+    return 3
+
+
+def _infer_model_in_channels(model):
+    """Infer expected input channel count from a model's first Conv2d layer."""
+    for module in model.modules():
+        if isinstance(module, torch.nn.Conv2d):
+            return module.in_channels
+    return 3
+
+
+def load_trained_model(model_path, device="cuda", model_type="auto", n_channels=None):
     """
     Loads a trained PyTorch U-Net or Attention U-Net model from a file checkpoint.
 
@@ -23,47 +54,57 @@ def load_trained_model(model_path, device="cuda", model_type="auto"):
         model_path (str): Absolute or relative path to the saved model state dictionary (.pth file).
         device (str, optional): Target device for model loading ('cuda', 'cpu', etc.). Defaults to "cuda".
         model_type (str, optional): Architecture type ('auto', 'attention', 'classic', 'standard'). Defaults to "auto".
+        n_channels (int, optional): Number of input channels (e.g., 3 for RGB, 4 for BGRN).
+            If None, inferred from checkpoint metadata or weight shapes, defaulting to 3.
 
     Returns:
         torch.nn.Module: Loaded PyTorch neural network model set to evaluation mode.
     """
-    state_dict = torch.load(model_path, map_location=device)
-    if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
-        state_dict = state_dict['model_state_dict']
+    checkpoint = torch.load(model_path, map_location=device, weights_only=True)
+    if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+        state_dict = checkpoint['model_state_dict']
+    else:
+        state_dict = checkpoint
+
+    resolved_channels = _resolve_n_channels(checkpoint, state_dict, n_channels=n_channels)
 
     if model_type == "auto":
         is_attn = any("attn" in key for key in state_dict.keys())
         if is_attn:
-            model = AttentionUNet(n_channels=3, n_classes=1)
+            model = AttentionUNet(n_channels=resolved_channels, n_classes=1)
         else:
-            model = UNet(n_channels=3, n_classes=1)
+            model = UNet(n_channels=resolved_channels, n_classes=1)
     elif model_type == "attention":
-        model = AttentionUNet(n_channels=3, n_classes=1)
+        model = AttentionUNet(n_channels=resolved_channels, n_classes=1)
     elif model_type == "classic":
-        model = ClassicUNet(n_channels=3, n_classes=1)
+        model = ClassicUNet(n_channels=resolved_channels, n_classes=1)
     else:
-        model = UNet(n_channels=3, n_classes=1)
+        model = UNet(n_channels=resolved_channels, n_classes=1)
 
     model.load_state_dict(state_dict)
     model.to(device)
+    model.eval()
     return model
 
-def predict_image(model, image_path, device="cuda", threshold=0.5):
+def predict_image(model, image_path, device="cuda", threshold=0.5, n_channels=None):
     """
     Generates a binary segmentation mask prediction for a single input image.
 
     Args:
         model (torch.nn.Module): Trained U-Net model instance.
-        image_path (str): Path to the input RGB image file.
+        image_path (str): Path to the input image file.
         device (str, optional): Computation device ('cuda' or 'cpu'). Defaults to "cuda".
         threshold (float, optional): Probability threshold for binarizing model output. Defaults to 0.5.
+        n_channels (int, optional): Expected input channel count. Inferred from model if None.
 
     Returns:
         numpy.ndarray: Binary mask array (0 or 1) resized to original image dimensions with shape (H, W).
     """
     model.eval()
-    
-    image = Image.open(image_path).convert("RGB")
+
+    channels = n_channels if n_channels is not None else _infer_model_in_channels(model)
+    mode = "L" if channels == 1 else ("RGBA" if channels == 4 else "RGB")
+    image = Image.open(image_path).convert(mode)
     original_size = image.size  # (width, height)
     
     transform = transforms.Compose([
@@ -147,39 +188,43 @@ def predict_batch(model, image_paths, device="cuda", threshold=0.5, checkpoint_p
     
     return predictions
 
-def visualize_prediction(image_path, pred_mask, save_path=None):
+def visualize_prediction(image_path, pred_mask, save_path=None, show=False):
     """
-    Displays and optionally saves a 3-panel figure showing original image, predicted binary mask, and color overlay.
+    Optionally saves and displays a 3-panel figure showing original image, predicted binary mask, and color overlay.
 
     Args:
         image_path (str): Path to the input original image.
         pred_mask (numpy.ndarray): Predicted binary mask array.
         save_path (str, optional): Destination file path to save visualization figure. Defaults to None.
+        show (bool, optional): Whether to display the figure interactively via plt.show(). Defaults to False.
     """
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-    
-    original_image = Image.open(image_path).convert("RGB")
-    axes[0].imshow(original_image)
-    axes[0].set_title("Original Image")
-    axes[0].axis('off')
-    
-    axes[1].imshow(pred_mask, cmap="gray")
-    axes[1].set_title("Predicted Mask")
-    axes[1].axis('off')
-    
-    overlay = np.array(original_image)
-    overlay[pred_mask == 1] = [255, 0, 0]  # Red overlay for predicted coastline
-    axes[2].imshow(overlay)
-    axes[2].set_title("Overlay")
-    axes[2].axis('off')
-    
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-        print(f"Visualization saved to: {save_path}")
-    
-    plt.show()
+    try:
+        original_image = Image.open(image_path).convert("RGB")
+        axes[0].imshow(original_image)
+        axes[0].set_title("Original Image")
+        axes[0].axis('off')
+        
+        axes[1].imshow(pred_mask, cmap="gray")
+        axes[1].set_title("Predicted Mask")
+        axes[1].axis('off')
+        
+        overlay = np.array(original_image)
+        overlay[pred_mask == 1] = [255, 0, 0]  # Red overlay for predicted coastline
+        axes[2].imshow(overlay)
+        axes[2].set_title("Overlay")
+        axes[2].axis('off')
+        
+        plt.tight_layout()
+        
+        if save_path:
+            plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            print(f"Visualization saved to: {save_path}")
+        
+        if show:
+            plt.show()
+    finally:
+        plt.close(fig)
 
 def save_checkpoint(checkpoint_path, processed_images, predictions, metadata):
     """
@@ -249,6 +294,8 @@ def main():
     parser.add_argument("--model", type=str, help="Path to trained model (optional, uses config if not provided)")
     parser.add_argument("--threshold", type=float, default=0.5, help="Threshold for binary mask (default: 0.5)")
     parser.add_argument("--save", type=str, help="Path to save visualization")
+    parser.add_argument("--show", action="store_true", help="Display prediction visualization interactively")
+    parser.add_argument("--n-channels", type=int, default=None, help="Number of input image channels (e.g., 3 for RGB, 4 for BGRN)")
     parser.add_argument("--device", type=str, default="auto", help="Device to use (cuda/cpu/auto)")
     parser.add_argument("--checkpoint-dir", type=str, help="Directory to save/load checkpoints")
     parser.add_argument("--no-resume", action="store_true", help="Disable resume from checkpoint")
@@ -275,7 +322,7 @@ def main():
         print(f"Model file not found: {model_path}")
         return
     
-    model = load_trained_model(model_path, device)
+    model = load_trained_model(model_path, device, n_channels=args.n_channels)
     print("Model loaded successfully")
     
     if args.image:
@@ -285,7 +332,7 @@ def main():
         
         print(f"Predicting mask for: {args.image}")
         pred_mask = predict_image(model, args.image, device, args.threshold)
-        visualize_prediction(args.image, pred_mask, args.save)
+        visualize_prediction(args.image, pred_mask, args.save, show=args.show)
         
         if args.save and not args.save.endswith(('.png', '.jpg', '.jpeg')):
             mask_save_path = args.save.replace('.png', '_mask.png')
