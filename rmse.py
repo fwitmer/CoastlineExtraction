@@ -5,11 +5,13 @@ import argparse
 import matplotlib.pyplot as plt
 import os
 
+def parse_arguments():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--transects", required=True)
+    parser.add_argument("--reference", required=True)
+    parser.add_argument("--predicted", required=True)
+    return parser.parse_args()
 
-
-transects_lines_path = "D:/GSoC2024/experiments/coastlines_and_transects/TransectLines/WestChukchi_exposed_STepr_rates/WestChukchi_exposed_STepr_rates.shp"
-predicted_shp_path = "D:/GSoC2024/experiments/output/attempt1/2016-09-06/ndwi_labelled/concatenated_ndwi_smoothing_Coast_Contour.shp"
-true_shp_path = "D:/GSoC2024/experiments/coastlines_and_transects/PlanetCoastline/09_09_2016/9_9_16_PlanetCoastline.shp"
 
 
 EPSILON = 2 ** -16 # Small epsilon value to find points very close to the transect
@@ -70,32 +72,32 @@ def calc_transects_rmse(transects, true_shap_path, predicted_shp_path):
     return distances, rmse
     
     
+if __name__=="__main__":
+    args = parse_arguments()
+    transects = gpd.GeoDataFrame.from_file(args.transects)
+    transects = transects[transects['BaselineID'] == 117]
+    distances_mean, rmse_mean = calc_transects_rmse(transects, args.reference, args.predicted)
 
-transects = gpd.GeoDataFrame.from_file(transects_lines_path)
-transects = transects[transects['BaselineID'] == 117]
-distances_mean, rmse_mean = calc_transects_rmse(transects, true_shp_path, predicted_shp_path)
-
-
-# Western Coastline Region
-region_1 = transects[transects['TransOrder'] >= 17443]
-distances_region1, rmse_region1 = calc_transects_rmse(region_1, true_shp_path, predicted_shp_path)
-
-
-# Northern Cliff Region
-region_2 = transects[(transects['TransOrder'] < 17443) & (transects['TransOrder'] >= 17394)]
-distances_region2, rmse_region2 = calc_transects_rmse(region_2, true_shp_path, predicted_shp_path)
+    # Western Coastline Region
+    region_1 = transects[transects['TransOrder'] >= 17443]
+    distances_region1, rmse_region1 = calc_transects_rmse(region_1, args.reference, args.predicted)
 
 
-# Central Shoreline Region
-region_3 = transects[(transects['TransOrder'] < 17394) & (transects['TransOrder'] >= 17370)]
-distances_region3, rmse_region3 = calc_transects_rmse(region_3, true_shp_path, predicted_shp_path)
+    # Northern Cliff Region
+    region_2 = transects[(transects['TransOrder'] < 17443) & (transects['TransOrder'] >= 17394)]
+    distances_region2, rmse_region2 = calc_transects_rmse(region_2, args.reference, args.predicted)
 
 
-# Town Shoreline Region
-region_4 = transects[(transects['TransOrder'] < 17370) & (transects['TransOrder'] >= 17337)]
-distances_region4, rmse_region4 = calc_transects_rmse(region_4, true_shp_path, predicted_shp_path)
+    # Central Shoreline Region
+    region_3 = transects[(transects['TransOrder'] < 17394) & (transects['TransOrder'] >= 17370)]
+    distances_region3, rmse_region3 = calc_transects_rmse(region_3, args.reference, args.predicted)
 
 
-# East Shoreline and Cliff Region
-region_5 = transects[transects['TransOrder'] < 17337]
-distances_region5, rmse_region5 = calc_transects_rmse(region_5, true_shp_path, predicted_shp_path)
+    # Town Shoreline Region
+    region_4 = transects[(transects['TransOrder'] < 17370) & (transects['TransOrder'] >= 17337)]
+    distances_region4, rmse_region4 = calc_transects_rmse(region_4, args.reference, args.predicted)
+
+
+    # East Shoreline and Cliff Region
+    region_5 = transects[transects['TransOrder'] < 17337]
+    distances_region5, rmse_region5 = calc_transects_rmse(region_5, args.reference, args.predicted)
