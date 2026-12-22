@@ -152,6 +152,17 @@ def calculate_quality_masks(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mul
         "adjusted_threshold": adjusted_threshold
     }
 
+def get_item_id(filename):
+    """
+    Returns the PlanetScope item ID of a tile or scene file name: the parts before "3B",
+    which works for 3-part (20160909_213103_0e19) and 4-part (20210611_211523_42_2277) IDs.
+    Falls back to the first four parts if the name has no "3B" part.
+    """
+    parts = filename.split("_")
+    if "3B" in parts:
+        return "_".join(parts[:parts.index("3B")])
+    return "_".join(parts[0:4])
+
 def clean_directory(input_tif_dir, input_udm_dir, output_tif_dir, output_udm_dir):
     """Runs quality control over directories of tiles and copies the valid ones."""
     os.makedirs(output_tif_dir, exist_ok=True)
@@ -166,7 +177,7 @@ def clean_directory(input_tif_dir, input_udm_dir, output_tif_dir, output_udm_dir
     for img_path in img_paths:
         filename = os.path.basename(img_path)
         parts = filename.split("_")
-        item_id = "_".join(parts[0:4])
+        item_id = get_item_id(filename)
         suffix = parts[-1]
         
         # Match UDM naming convention

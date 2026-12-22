@@ -18,7 +18,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
-from clean_tiles import calculate_tile_quality
+from clean_tiles import calculate_tile_quality, get_item_id
 
 # Resolve repository root and sibling directories dynamically
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -197,11 +197,7 @@ def main():
         for img_path in img_paths:
             filename = os.path.basename(img_path)
             parts = filename.split("_")
-            if "3B" in parts:
-                index_3b = parts.index("3B")
-                item_id = "_".join(parts[:index_3b])
-            else:
-                item_id = "_".join(parts[0:4])
+            item_id = get_item_id(filename)
             suffix = parts[-1]
             mask_filename = f"{item_id}_3B_udm2_clip_mask_{suffix}"
             mask_path = os.path.join(udm_dir, mask_filename)

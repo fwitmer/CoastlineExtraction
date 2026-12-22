@@ -8,7 +8,7 @@ import cv2
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from matplotlib.backends.backend_pdf import PdfPages
-from clean_tiles import calculate_quality_masks
+from clean_tiles import calculate_quality_masks, get_item_id
 
 def stretch_band_lut(band):
     """Percentile-based linear stretching using a fast 1D Lookup Table (LUT) for 16-bit to 8-bit mapping."""
@@ -72,8 +72,7 @@ def main():
         print(f"\nProcessing Scene {sample_num}/10: {filename} (Year: {year})")
         
         # Get matching full UDM mask path
-        parts = filename.split("_")
-        item_id = "_".join(parts[0:4])
+        item_id = get_item_id(filename)
         mask_filename = f"{item_id}_3B_udm2_clip.tif"
         mask_path = os.path.join(new_data_base, year, "udm_masks", mask_filename)
         
