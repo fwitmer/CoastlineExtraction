@@ -5,10 +5,10 @@ import time
 import numpy as np
 import rasterio as rio
 import cv2
-from skimage.filters import threshold_otsu
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from matplotlib.backends.backend_pdf import PdfPages
+from clean_tiles import calculate_quality_masks
 
 def stretch_band_lut(band):
     """Percentile-based linear stretching using a fast 1D Lookup Table (LUT) for 16-bit to 8-bit mapping."""
@@ -127,40 +127,19 @@ def main():
                 
             udm_clear = mask_data[0] == 1
             udm_snow = mask_data[1] == 1
-            udm_shadow = mask_data[2] == 1
             udm_lhaze = mask_data[3] == 1
             udm_hhaze = mask_data[4] == 1
-            udm_cloud = mask_data[5] == 1
             
             valid_area = blue > 0
             total_valid_pixels = np.sum(valid_area)
             
-            # Config 7 - Visible Brightness Index
-            brightness = (blue.astype(np.float32) + green.astype(np.float32) + red.astype(np.float32)) / 3.0 / 10000.0
+            # Config 7 cloud and shadow masks, from the same function clean_tiles.py uses to keep or reject tiles
+            config7 = calculate_quality_masks(img_data, mask_data)
+            t_otsu = config7["t_otsu"]
+            adjusted_threshold = config7["adjusted_threshold"]
             
-            # Otsu thresholding pool from valid, clear, non-cloud areas
-            otsu_pool_pixels = brightness[valid_area & ~udm_snow & ~udm_cloud]
-            if len(otsu_pool_pixels) > 1000:
-                otsu_pool_pixels = otsu_pool_pixels[::5] # Subsample pool further to make skimage threshold_otsu instant
-                
-            if len(otsu_pool_pixels) > 100:
-                t_otsu = threshold_otsu(otsu_pool_pixels)
-                adjusted_threshold = t_otsu * 0.95
-            else:
-                t_otsu = 0.0
-                adjusted_threshold = 0.0
-                
-            # Perform vectorized quality mask classification
-            if adjusted_threshold >= 0.20:
-                otsu_clouds = (brightness > adjusted_threshold) & valid_area & ~udm_snow & ~udm_cloud
-            else:
-                otsu_clouds = np.zeros_like(valid_area, dtype=bool)
-                
-            custom_shadow = (brightness < 0.03) & valid_area & ~udm_cloud & ~otsu_clouds
-            custom_haze = (brightness > 0.14) & valid_area & ~udm_snow & ~udm_shadow & ~udm_cloud & ~otsu_clouds
-            
-            final_cloud = udm_cloud | otsu_clouds | custom_haze
-            final_shadow = udm_shadow | custom_shadow
+            final_cloud = config7["cloud"]
+            final_shadow = config7["shadow"]
             final_haze = udm_lhaze | udm_hhaze
             final_snow = udm_snow
             final_clear = valid_area & ~final_cloud & ~final_shadow & ~final_snow & ~final_haze

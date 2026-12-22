@@ -41,6 +41,7 @@ def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult
         Otsu threshold multiplier (default 0.95).
     additional_shadow_thresh : float
         Custom brightness threshold for shadow classification (default 0.03).
+        Shadow is returned as shadow_fraction and does not count against max_allowed_cloud.
     additional_haze_thresh : float
         Custom brightness threshold for haze classification (default 0.14).
     max_allowed_cloud : float
@@ -50,11 +51,9 @@ def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult
     valid_mask = rgbn_tile[0] > 0
     total_valid_pixels = np.sum(valid_mask)
     if total_valid_pixels == 0:
-        return {"status": "REJECT", "reason": "No-data tile", "cloud_fraction": 1.0, "udm_share": 0.0, "otsu_share": 0.0}
+        return {"status": "REJECT", "reason": "No-data tile", "cloud_fraction": 1.0, "udm_share": 0.0, "otsu_share": 0.0, "shadow_fraction": 0.0}
 
     # 2. Extract UDM2 specific layers (0-indexed)
-    udm_snow = udm2_tile[1] == 1
-    udm_shadow = udm2_tile[2] == 1
     udm_lhaze = udm2_tile[3] == 1
     udm_hhaze = udm2_tile[4] == 1
     udm_cloud = udm2_tile[5] == 1
@@ -70,8 +69,48 @@ def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult
             "reason": "High native UDM cloud cover", 
             "cloud_fraction": float(udm_cloud_fraction), 
             "udm_share": float(udm_cloud_fraction), 
-            "otsu_share": 0.0
+            "otsu_share": 0.0,
+            "shadow_fraction": 0.0
         }
+
+    # 3-5. Per-pixel cloud and shadow masks (shared with generate_outputs_and_pdfs.py)
+    masks = calculate_quality_masks(rgbn_tile, udm2_tile, floor_threshold, otsu_mult,
+                                    additional_shadow_thresh, additional_haze_thresh)
+
+    # 6. Integrate masks and compute Final Quality Metric
+    final_cloud_mask = masks["cloud"]
+    final_cloud_fraction = np.sum(final_cloud_mask & valid_mask) / total_valid_pixels
+    # Shadows are reported separately and do not count against the cloud budget
+    shadow_fraction = np.sum(masks["shadow"] & valid_mask) / total_valid_pixels
+
+    # Final decision matrix logic against the acceptable cloud budget
+    decision = "KEEP" if final_cloud_fraction <= max_allowed_cloud else "REJECT"
+    reason = "KEEP" if decision == "KEEP" else "Excessive final cloud cover (Otsu-refined)"
+
+    return {
+        "status": decision,
+        "reason": reason,
+        "cloud_fraction": float(final_cloud_fraction),
+        "udm_share": float(udm_cloud_fraction),
+        "otsu_share": float(np.sum(masks["otsu_clouds"]) / total_valid_pixels),
+        "shadow_fraction": float(shadow_fraction)
+    }
+
+def calculate_quality_masks(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult=0.95,
+                            additional_shadow_thresh=0.03, additional_haze_thresh=0.14):
+    """
+    Builds the per-pixel Configuration 7 masks used by calculate_tile_quality.
+    generate_outputs_and_pdfs.py uses it too, so its PDF masks match what the tile filter decides.
+    Parameters are the same as in calculate_tile_quality.
+
+    Returns a dict with the boolean masks "cloud" (UDM2 cloud + Otsu clouds + custom haze),
+    "shadow" (UDM2 shadow + custom shadow) and "otsu_clouds", and the Otsu thresholds
+    "t_otsu" and "adjusted_threshold" (both 0.0 when there are too few pixels for Otsu).
+    """
+    valid_mask = rgbn_tile[0] > 0
+    udm_snow = udm2_tile[1] == 1
+    udm_shadow = udm2_tile[2] == 1
+    udm_cloud = udm2_tile[5] == 1
 
     # 3. Generate Visible Brightness Index (Mean of R, G, B)
     # Assumes 16-bit Top of Atmosphere reflectance scaled by 10000
@@ -81,6 +120,7 @@ def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult
     otsu_search_pool = valid_mask & ~udm_snow & ~udm_cloud
 
     # 4. Dynamic Fine Check via Safeguarded Otsu
+    t_otsu, adjusted_threshold = 0.0, 0.0
     if np.sum(otsu_search_pool) > 100:
         t_otsu = threshold_otsu(brightness[otsu_search_pool])
         adjusted_threshold = t_otsu * otsu_mult
@@ -104,20 +144,12 @@ def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult
     else:
         custom_haze = np.zeros_like(valid_mask, dtype=bool)
 
-    # 6. Integrate masks and compute Final Quality Metric
-    final_cloud_mask = udm_cloud | otsu_clouds | custom_haze
-    final_cloud_fraction = np.sum(final_cloud_mask & valid_mask) / total_valid_pixels
-
-    # Final decision matrix logic against the acceptable cloud budget
-    decision = "KEEP" if final_cloud_fraction <= max_allowed_cloud else "REJECT"
-    reason = "KEEP" if decision == "KEEP" else "Excessive final cloud cover (Otsu-refined)"
-
     return {
-        "status": decision,
-        "reason": reason,
-        "cloud_fraction": float(final_cloud_fraction),
-        "udm_share": float(udm_cloud_fraction),
-        "otsu_share": float(np.sum(otsu_clouds) / total_valid_pixels)
+        "cloud": udm_cloud | otsu_clouds | custom_haze,
+        "shadow": udm_shadow | custom_shadow,
+        "otsu_clouds": otsu_clouds,
+        "t_otsu": t_otsu,
+        "adjusted_threshold": adjusted_threshold
     }
 
 def clean_directory(input_tif_dir, input_udm_dir, output_tif_dir, output_udm_dir):
