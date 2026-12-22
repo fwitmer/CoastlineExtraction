@@ -18,6 +18,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
+from clean_tiles import calculate_tile_quality, get_item_id
 
 # Resolve repository root and sibling directories dynamically
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -56,57 +57,6 @@ def plot_geometry_on_tile(ax, geom, transform, color, linewidth, label):
             rows, cols = rio.transform.rowcol(transform, coords[:, 0], coords[:, 1])
             ax.plot(cols, rows, color=color, linewidth=linewidth, label=label if first else None)
             first = False
-
-def calculate_tile_quality(rgbn_tile, udm2_tile, floor_threshold=0.20, otsu_mult=0.95, 
-                           additional_shadow_thresh=0.03, additional_haze_thresh=0.14, 
-                           max_allowed_cloud=0.15):
-    """
-    Evaluates a tile's quality using Configuration 7 parameters.
-    """
-    valid_mask = rgbn_tile[0] > 0
-    total_valid_pixels = np.sum(valid_mask)
-    if total_valid_pixels == 0:
-        return {"status": "REJECT", "reason": "No-data tile", "cloud_fraction": 1.0}
-
-    udm_lhaze = udm2_tile[3] == 1
-    udm_hhaze = udm2_tile[4] == 1
-    udm_cloud = udm2_tile[5] == 1
-    udm_native_cloud = udm_cloud | udm_lhaze | udm_hhaze
-
-    udm_cloud_fraction = np.sum(udm_native_cloud & valid_mask) / total_valid_pixels
-    if udm_cloud_fraction > 0.20:
-        return {"status": "REJECT", "reason": "High native UDM cloud cover", "cloud_fraction": udm_cloud_fraction}
-
-    brightness = np.mean(rgbn_tile[0:3], axis=0) / 10000.0
-    udm_snow = udm2_tile[1] == 1
-    otsu_search_pool = valid_mask & ~udm_snow & ~udm_cloud
-
-    if np.sum(otsu_search_pool) > 100:
-        try:
-            t_otsu = skimage.measure.label(otsu_search_pool) # dummy to ensure package imported
-            t_otsu = skimage.filters.threshold_otsu(brightness[otsu_search_pool])
-            adjusted_threshold = t_otsu * otsu_mult
-            if adjusted_threshold >= floor_threshold:
-                otsu_clouds = (brightness > adjusted_threshold) & otsu_search_pool
-            else:
-                otsu_clouds = np.zeros_like(valid_mask, dtype=bool)
-        except Exception:
-            otsu_clouds = np.zeros_like(valid_mask, dtype=bool)
-    else:
-        otsu_clouds = np.zeros_like(valid_mask, dtype=bool)
-
-    if additional_haze_thresh is not None:
-        custom_haze = (brightness > additional_haze_thresh) & valid_mask & ~udm_snow & ~udm_cloud & ~otsu_clouds
-    else:
-        custom_haze = np.zeros_like(valid_mask, dtype=bool)
-
-    final_cloud_mask = udm_cloud | otsu_clouds | custom_haze
-    final_cloud_fraction = np.sum(final_cloud_mask & valid_mask) / total_valid_pixels
-
-    decision = "KEEP" if final_cloud_fraction <= max_allowed_cloud else "REJECT"
-    reason = "KEEP" if decision == "KEEP" else "Excessive final cloud cover (Otsu-refined)"
-
-    return {"status": decision, "reason": reason, "cloud_fraction": float(final_cloud_fraction)}
 
 def extract_tile_coastline(rgbn_tile, transform):
     """
@@ -247,11 +197,7 @@ def main():
         for img_path in img_paths:
             filename = os.path.basename(img_path)
             parts = filename.split("_")
-            if "3B" in parts:
-                index_3b = parts.index("3B")
-                item_id = "_".join(parts[:index_3b])
-            else:
-                item_id = "_".join(parts[0:4])
+            item_id = get_item_id(filename)
             suffix = parts[-1]
             mask_filename = f"{item_id}_3B_udm2_clip_mask_{suffix}"
             mask_path = os.path.join(udm_dir, mask_filename)
