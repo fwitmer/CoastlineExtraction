@@ -24,7 +24,6 @@ def tiff_add_bands(input_path, num_blank_bands, output_path, dtype='guess'):
             dtype = source_tif.dtypes[0]
         zeros = np.zeros((num_blank_bands, source_height, source_width), dtype=dtype)
         data = np.vstack((source_data, zeros))
-        import pdb; pdb.set_trace()
         with rasterio.open(
                     output_path,
                     'w',
