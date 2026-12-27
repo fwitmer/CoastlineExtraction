@@ -163,160 +163,205 @@ def radiance_to_toa(rasterfile, xmlfile, outfile=None, plot=False, verbose=False
 
 
 def calculate_ndwi(rasterfile, outfile=None, plot=False):
-    raster_filepath = os.path.dirname(rasterfile) + "/"
+    """Calculate mask-aware Gaussian-smoothed float32 NDWI from Green and NIR bands."""
+    raster_dir = os.path.dirname(rasterfile)
     raster_filename = os.path.basename(rasterfile)
-
-    img = raster_filepath + raster_filename
+    raster_stem = os.path.splitext(raster_filename)[0]
 
     print("Opening", raster_filename, "to read in band data:", end=" ")
-    with rasterio.open(img, driver="GTiff") as src:
-        kwargs = src.meta
-        kwargs.update(dtype=rasterio.float32, count=1)
+    with rasterio.open(rasterfile, driver="GTiff") as src:
+        kwargs = src.meta.copy()
+        kwargs.update(dtype=rasterio.float32, count=1, nodata=np.nan)
 
         nir_num = src.count  # adjusting NIR band to 4 or 5 band images
 
-        green_band = src.read(2).astype(rasterio.float32)  # band 2 - green
-        nir_band = src.read(nir_num).astype(rasterio.float32)    # band 4 - NIR
+        green_band = src.read(2).astype(np.float32)  # band 2 - green
+        nir_band = src.read(nir_num).astype(np.float32)  # band 4 - NIR
+        valid = (
+            (src.read_masks(2) > 0)
+            & (src.read_masks(nir_num) > 0)
+            & np.isfinite(green_band)
+            & np.isfinite(nir_band)
+        )
         print("DONE\n")
 
     print("Calculating NDWI:", end=" ")
-    np.seterr(divide='ignore', invalid='ignore')
-    ndwi = (green_band - nir_band) / (green_band + nir_band)
+    denominator = green_band + nir_band
+    valid &= np.isfinite(denominator) & (denominator != 0)
+
+    ndwi = np.zeros(green_band.shape, dtype=np.float32)
+    np.divide(
+        green_band - nir_band,
+        denominator,
+        out=ndwi,
+        where=valid,
+    )
     print("DONE\n")
-    ndwi = cv2.GaussianBlur(ndwi, (17, 17), 0)
+
+    # Mask-aware Gaussian smoothing prevents invalid pixels from eroding valid neighbors
+    weights = valid.astype(np.float32)
+    blurred_values = cv2.GaussianBlur(ndwi, (17, 17), 0)
+    blurred_weights = cv2.GaussianBlur(weights, (17, 17), 0)
+
+    smoothed_ndwi = np.full(ndwi.shape, np.nan, dtype=np.float32)
+    np.divide(
+        blurred_values,
+        blurred_weights,
+        out=smoothed_ndwi,
+        where=blurred_weights > 1e-6,
+    )
+    smoothed_ndwi[~valid] = np.nan
+
     if outfile:
         out_filename = outfile
     else:
-        out_filename = raster_filepath + raster_filename.split(sep=".")[0] + "_NDWI.tif"
+        out_filename = os.path.join(raster_dir, raster_stem + "_NDWI.tif")
     print("Saving calculated NDWI image as", out_filename, ":", end=" ")
     with rasterio.open(out_filename, 'w', **kwargs) as dst:
-        dst.nodata = 0
-        dst.write_band(1, ndwi.astype(rasterio.float32))
+        dst.nodata = np.nan
+        dst.write_band(1, smoothed_ndwi.astype(rasterio.float32))
         print("DONE\n")
 
     if plot:
-        bands = [ndwi]
+        bands = [smoothed_ndwi]
         labels = ["NDWI (Normalized Difference Water Index)"]
         plot_raster(bands, labels)
 
-        show_hist(ndwi, bins=100, stacked=False, alpha=0.3, histtype='stepfilled', title="NDWI Values")
+        show_hist(smoothed_ndwi, bins=100, stacked=False, alpha=0.3, histtype='stepfilled', title="NDWI Values")
     return out_filename
 
 
 def ndwi_classify(rasterfile, outfile=None, plot=False):
-    raster_filepath = os.path.dirname(rasterfile) + "/"
+    """Classify a float32 NDWI GeoTIFF into water (1), land (0), and NoData (255)."""
+    raster_dir = os.path.dirname(rasterfile)
     raster_filename = os.path.basename(rasterfile)
+    raster_stem = os.path.splitext(raster_filename)[0]
 
-    img = raster_filepath + raster_filename
     print("Opening", raster_filename, "for NDWI water classification:", end=" ")
-    with rasterio.open(img, driver="GTiff") as src:
-        kwargs = src.meta
-        kwargs.update(dtype=rasterio.uint8, count=1)
+    with rasterio.open(rasterfile, driver="GTiff") as src:
+        kwargs = src.meta.copy()
+        kwargs.update(dtype=rasterio.uint8, count=1, nodata=255)
 
-        ndwi = src.read(1).astype(rasterio.uint8)
+        ndwi = src.read(1).astype(np.float32)
+        valid_mask = (src.read_masks(1) > 0) & np.isfinite(ndwi)
         print("DONE\n")
     if plot:
         plt.imshow(ndwi, cmap='gray')
         plt.show()
-    k_means = get_k_means(ndwi, plot=plot)
-    area_of_uncertainty = 0
-    lowest_count = (k_means == 0).sum()
+
+    ndwi_masked = np.where(valid_mask, ndwi, np.nan).astype(np.float32)
+    k_means = get_k_means(ndwi_masked, plot=plot)
+
+    valid_count = int(valid_mask.sum())
+    if outfile:
+        out_filename = outfile
+    else:
+        out_filename = os.path.join(raster_dir, raster_stem + "_classified.tif")
+
+    if valid_count == 0:
+        output_classification = np.full(ndwi.shape, 255, dtype=np.uint8)
+        with rasterio.open(out_filename, 'w', **kwargs) as dst:
+            dst.nodata = 255
+            dst.write_band(1, output_classification)
+        return out_filename
+
+    present_classes = [int(c) for c in np.unique(k_means[valid_mask])]
+    area_of_uncertainty = None
+    lowest_count = None
     print("K-means Summary:")
-    for i in [0, 1, 2]:
-        ratio = float((k_means == i).sum() / (k_means.shape[0] * k_means.shape[1]))
-        if (k_means == i).sum() < lowest_count:
+    for i in present_classes:
+        class_count = int(((k_means == i) & valid_mask).sum())
+        ratio = float(class_count / valid_count)
+        if lowest_count is None or class_count < lowest_count:
             area_of_uncertainty = i
-            lowest_count = (k_means == i).sum()
+            lowest_count = class_count
         print("\tClass {}: {}%".format(i, ratio * 100))
-    # k_out = raster_filepath + raster_filename.split(sep=".")[0] + "_KMeans.tif"
-    # with rasterio.open(k_out, 'w', **kwargs) as dst:
-    #     dst.nodata = 255
-    #     dst.write_band(1, k_means.astype(rasterio.uint8))
-    ndwi_classified = np.zeros(ndwi.shape).astype(np.bool)
+
+    ndwi_classified = np.zeros(ndwi.shape, dtype=bool)
     print("NDWI Classified Shape:", ndwi_classified.shape)
     print("K-Means Shape:", k_means.shape)
-    first_window = True
-    water_val = 0
+
+    # Degenerate single-cluster input has no water/land separation for K-means or Otsu;
+    # fall back to the standard NDWI > 0 water convention for valid pixels.
+    if len(present_classes) == 1:
+        output_classification = np.full(ndwi.shape, 255, dtype=np.uint8)
+        output_classification[valid_mask] = (ndwi[valid_mask] > 0).astype(np.uint8)
+        with rasterio.open(out_filename, 'w', **kwargs) as dst:
+            dst.nodata = 255
+            dst.write_band(1, output_classification)
+        return out_filename
+    finding_water_val = True
+    water_val = present_classes[0]
     for (x, y, window) in sliding_window(k_means, 50, (100, 100)):
-        if first_window:
-            first_window = False
-            largest_count = (window == 0).sum()
-            for num in [0,1,2]:
-                count = (window == num).sum()
+        window_valid = valid_mask[y:y + window.shape[0], x:x + window.shape[1]]
+        valid_window_count = int(window_valid.sum())
+        if valid_window_count == 0:
+            continue
+
+        if finding_water_val:
+            finding_water_val = False
+            largest_count = -1
+            for num in present_classes:
+                count = int(((window == num) & window_valid).sum())
                 if count > largest_count:
                     largest_count = count
                     water_val = num
-        water_ratio = (window == water_val).sum() / (window.shape[0] * window.shape[1])
-        if (window == area_of_uncertainty).sum() and (window == water_val).sum():
-            cropped_ndwi = ndwi[y:y + window.shape[0], x:x + window.shape[1]]
-            otsu_threshold, image_result = cv2.threshold(cropped_ndwi, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU, )
-            classified_window = np.where(cropped_ndwi >= otsu_threshold,
-                                         1,
-                                         0)
-            ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-                (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | classified_window)
-        elif water_ratio > 0.9:
-            ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-                (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | np.ones(window.shape).astype(
-                    np.bool))
 
-        # if water_ratio == 0:
-        #     ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-        #         (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | np.ones(window.shape).astype(
-        #             np.bool))
-        # if water_ratio > 0.9:
-        #     ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-        #         (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | np.zeros(window.shape).astype(
-        #             np.bool))
-        # elif water_ratio < 0.005:
-        #     ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-        #         (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | np.ones(window.shape).astype(
-        #             np.bool))
-        # else:
-        #     cropped_ndwi = ndwi[y:y + window.shape[0], x:x + window.shape[1]]
-        #     otsu_threshold, image_result = cv2.threshold(cropped_ndwi, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU, )
-        #     classified_window = np.where(cropped_ndwi >= otsu_threshold,
-        #                                  0,
-        #                                  1)
-        #     ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-        #         (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | classified_window)
-        # water_ratio = float((window == lowest_num).sum()) / (window.shape[0] * window.shape[1])
-        # if water_ratio > 0.95:
-        #     if water_ratio >= 0.995:
-        #         ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] = \
-        #             (ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] | np.ones(window.shape).astype(
-        #                 np.bool))
-        #     continue
-        # if water_ratio < 0.05:
-        #     ndwi_classified[y:y+window.shape[0], x:x + window.shape[1]] = \
-        #         (ndwi_classified[y:y+window.shape[0], x:x + window.shape[1]] | np.zeros(window.shape).astype(np.bool))
-        #     continue
-        # cropped_ndwi = ndwi[y:y + window.shape[0], x:x + window.shape[1]]
-        # otsu_threshold, image_result = cv2.threshold(cropped_ndwi, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU, )
-        # classified_window = np.where(cropped_ndwi >= otsu_threshold,
-        #                              1,
-        #                              0)
-        # ndwi_classified[y:y+window.shape[0], x:x + window.shape[1]] = \
-        #     (ndwi_classified[y:y+window.shape[0], x:x + window.shape[1]] | classified_window)
+        water_count = int(((window == water_val) & window_valid).sum())
+        uncertainty_count = (
+            int(((window == area_of_uncertainty) & window_valid).sum())
+            if (
+                len(present_classes) > 1
+                and area_of_uncertainty is not None
+                and area_of_uncertainty != water_val
+            )
+            else 0
+        )
+        water_ratio = water_count / valid_window_count
+
+        if uncertainty_count and water_count:
+            cropped_ndwi = ndwi[y:y + window.shape[0], x:x + window.shape[1]]
+            # Map float32 NDWI [-1, 1] to uint8 [0, 255] per project convention for OpenCV Otsu
+            valid_u8 = np.clip(
+                np.floor((cropped_ndwi[window_valid] + 1.0) * 128.0),
+                0,
+                255,
+            ).astype(np.uint8)
+            classified_window = np.zeros(cropped_ndwi.shape, dtype=bool)
+            if valid_u8.size >= 2 and valid_u8.min() < valid_u8.max():
+                otsu_threshold, otsu_result = cv2.threshold(
+                    valid_u8.reshape(-1, 1),
+                    0,
+                    1,
+                    cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+                )
+                classified_window[window_valid] = otsu_result.ravel().astype(bool)
+            else:
+                classified_window[window_valid] = water_ratio > 0.5
+            ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] |= classified_window
+        elif water_ratio > 0.9:
+            ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] |= window_valid
+        elif area_of_uncertainty == water_val and water_count:
+            ndwi_classified[y:y + window.shape[0], x:x + window.shape[1]] |= (
+                (window == water_val) & window_valid
+            )
     if plot:
         plt.imshow(ndwi_classified, cmap='gray')
         plt.show()
     print("DONE\n")
     transformed_classification = morph_transform(ndwi_classified.astype(np.uint8), 15, 15)
+    output_classification = transformed_classification.astype(np.uint8)
+    output_classification[~valid_mask] = 255
     if plot:
-        plt.imshow(transformed_classification, cmap='gray')
+        plt.imshow(output_classification, cmap='gray')
         plt.show()
-    if outfile:
-        out_filename = outfile
-    else:
-        out_filename = raster_filepath + raster_filename.split(sep=".")[0] + "_classified.tif"
     print("Saving classified raster as", out_filename, ":", end=" ")
     with rasterio.open(out_filename, 'w', **kwargs) as dst:
         dst.nodata = 255
-        dst.write_band(1, transformed_classification.astype(rasterio.uint8))
+        dst.write_band(1, output_classification)
     print("DONE\n")
 
-    return raster_filepath + out_filename
+    return out_filename
 
 # TODO: Convert to handle output error on server with no display
 def plot_raster(bands, labels):
@@ -415,31 +460,46 @@ def get_contours(img, outfile=None, plot=False):
 
 
 def get_k_means(img, num_means=3, plot=False):
-    try:
-        src = cv2.imread(img, cv2.IMREAD_ANYDEPTH)
+    """Cluster finite pixel values into K-means classes, preserving 255 for invalid pixels."""
+    if isinstance(img, (str, os.PathLike)):
+        data = cv2.imread(os.fspath(img), cv2.IMREAD_ANYDEPTH)
+        if data is None:
+            raise FileNotFoundError(f"Unable to read image: {img}")
         if plot:
-            plt.imshow(src, cmap='gray')
+            plt.imshow(data, cmap='gray')
             plt.show()
-        # converting to 2D array of pixel values per
-        # https://www.geeksforgeeks.org/image-segmentation-using-k-means-clustering/
-        pix_vals = src.reshape((-1, 1))
-        pix_vals = np.float32(pix_vals)
-        image_shape = src.shape
-    except:
-        pix_vals = img.reshape((-1, 1))
-        pix_vals = np.float32(pix_vals)
-        image_shape = img.shape
+    else:
+        data = np.asarray(img)
 
-    retval, labels, centers = cv2.kmeans(pix_vals, num_means, None,
-                                         criteria=(cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 500, 1.0),
-                                         attempts=30,
-                                         flags=cv2.KMEANS_RANDOM_CENTERS)
-    reshaped_labels = labels.reshape(image_shape)
+    image_shape = data.shape
+    valid_mask = np.isfinite(data)
+    valid_pixels = data[valid_mask].reshape((-1, 1)).astype(np.float32)
+
+    reshaped_labels = np.full(image_shape, 255, dtype=np.uint8)
+    if valid_pixels.shape[0] == 0:
+        return reshaped_labels
+
+    unique_count = int(np.unique(valid_pixels).size)
+    effective_k = min(num_means, unique_count, valid_pixels.shape[0])
+
+    if effective_k <= 1:
+        reshaped_labels[valid_mask] = 0
+    else:
+        _, labels, _ = cv2.kmeans(
+            valid_pixels,
+            effective_k,
+            None,
+            criteria=(cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 500, 1.0),
+            attempts=30,
+            flags=cv2.KMEANS_RANDOM_CENTERS,
+        )
+        reshaped_labels[valid_mask] = labels.ravel().astype(np.uint8)
+
     if plot:
         plt.imshow(reshaped_labels, cmap='gray')
         plt.show()
 
-    return reshaped_labels.astype(np.uint8)
+    return reshaped_labels
 
 
 def sliding_window(image, step, window_size):
@@ -525,37 +585,62 @@ def morph_transform(fname, kwidth, kheight, outname=None):
 # This function should only be passed files with values as unsigned integers
 # still looking into how to interpolate signed float values
 def fill_nodata(file_to_fill, mask_file = None, plot=False):
-    raster_filepath = os.path.dirname(file_to_fill) + "/"
+    """Interpolate NoData pixels in a raster using finite and mask-aware validity checks."""
+    raster_dir = os.path.dirname(file_to_fill)
     raster_filename = os.path.basename(file_to_fill)
+    raster_stem = os.path.splitext(raster_filename)[0]
     if mask_file:
         with rasterio.open(mask_file) as src:
             masks = src.read_masks()
-            count = src.count
-            mask = masks[0] & masks[1]
-
+            mask = (masks > 0) if masks.ndim == 2 else np.all(masks > 0, axis=0)
+            mask_crs = src.crs
+            mask_transform = src.transform
     else:
         mask = None
-    if plot:
+        mask_crs = None
+        mask_transform = None
+    if plot and mask is not None:
         plt.imshow(mask, cmap='gray')
         plt.show()
     with rasterio.open(file_to_fill) as src:
+        if mask is not None:
+            if mask.shape != (src.height, src.width):
+                raise ValueError(
+                    f"Mask dimensions {mask.shape} do not match input raster dimensions {(src.height, src.width)}."
+                )
+            if mask_crs != src.crs:
+                raise ValueError(
+                    f"Mask CRS {mask_crs} does not match input raster CRS {src.crs}."
+                )
+            if not mask_transform.almost_equals(src.transform):
+                raise ValueError(
+                    f"Mask transform {mask_transform} does not match input raster transform {src.transform}."
+                )
         nodata = src.nodata
-        kwargs = src.meta
+        kwargs = src.meta.copy()
         kwargs.update(dtype=rasterio.float32, count=1)
-        ndwi = src.read(1)
+        ndwi = src.read(1).astype(np.float32)
         if plot:
             plt.imshow(ndwi, cmap='gray')
             plt.show()
-        filled = fillnodata(ndwi, (ndwi != nodata), max_search_distance=300)
+        valid_mask = (src.read_masks(1) > 0) & np.isfinite(ndwi)
+        if nodata is not None and not np.isnan(nodata):
+            valid_mask &= (ndwi != nodata)
+        if mask is not None:
+            valid_mask &= (mask > 0)
+        filled = fillnodata(ndwi, mask=valid_mask, max_search_distance=300)
     if plot:
         plt.imshow(filled, cmap='gray')
         plt.show()
 
-    out_filename = raster_filepath + raster_filename.split(sep=".")[0] + "_filled.tif"
+    out_filename = os.path.join(raster_dir, raster_stem + "_filled.tif")
+    out_nodata = np.nan if (nodata is None or np.isnan(nodata)) else nodata
+    kwargs.update(nodata=out_nodata)
 
     with rasterio.open(out_filename, 'w', **kwargs) as dst:
-        dst.nodata = 0
+        dst.nodata = out_nodata
         dst.write_band(1, filled.astype(rasterio.float32))
+    return out_filename
 
 # NOTE: The function get_snake has been renamed to coastline_shp_from_raster in utils/shapefile_generator.py
 def get_snake(file, plot=False):
