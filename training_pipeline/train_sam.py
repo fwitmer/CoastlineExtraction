@@ -353,10 +353,12 @@ def main():
     """
     CLI entry point for launching SAM training pipeline.
     """
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
     parser = argparse.ArgumentParser(description="Fine-tune Segment Anything Model (SAM ViT-B) on coastal dataset")
-    parser.add_argument("--data-dir", type=str, default="/home/het22213/myprojs/alaska_proj/new_data_filtered/training_dataset", help="Directory containing dataset tiles")
-    parser.add_argument("--checkpoint", type=str, default="/home/het22213/myprojs/alaska_proj/checkpoints/sam_vit_b_01ec64.pth", help="Pretrained SAM ViT-B weights (.pth)")
-    parser.add_argument("--out-dir", type=str, default="/home/het22213/myprojs/alaska_proj/new_data_filtered", help="Output directory for saved model and plots")
+    parser.add_argument("--data-dir", type=str, default=os.path.join(repo_root, "data", "training_dataset"), help="Directory containing dataset tiles")
+    parser.add_argument("--checkpoint", type=str, default=os.path.join(repo_root, "checkpoints", "sam_vit_b_01ec64.pth"), help="Pretrained SAM ViT-B weights (.pth)")
+    parser.add_argument("--out-dir", type=str, default=os.path.join(repo_root, "outputs"), help="Output directory for saved model and plots")
     parser.add_argument("--epochs", type=int, default=15, help="Number of training epochs")
     parser.add_argument("--batch-size", type=int, default=2, help="Batch size")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate")
