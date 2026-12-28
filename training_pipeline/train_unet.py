@@ -597,7 +597,11 @@ def train_model(model, train_loader, val_loader, config, model_save_path, resume
             start_epoch, _, _, best_val_loss, _ = checkpoint_data
             start_epoch += 1
             print(f"Resuming training from epoch {start_epoch}")
-    
+
+    if start_epoch >= epochs:
+        print(f"Training already finished ({epochs} epochs). Nothing to do.")
+        return
+
     for epoch in range(start_epoch, epochs):
         model.train()
         running_loss = 0.0
