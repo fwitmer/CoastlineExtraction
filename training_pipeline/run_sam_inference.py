@@ -189,12 +189,13 @@ def main():
     """
     CLI entry point for evaluating fine-tuned SAM on test set tiles.
     """
-    parser = argparse.ArgumentParser(description="Evaluate fine-tuned SAM on test set tiles")
-    parser.add_argument("--data-dir", type=str, default="/home/het22213/myprojs/alaska_proj/new_data_filtered/training_dataset", help="Directory containing dataset tiles")
-    parser.add_argument("--model-path", type=str, default="/home/het22213/myprojs/alaska_proj/new_data_filtered/best_sam_coastal_model.pth", help="Fine-tuned SAM weights (.pth)")
-    parser.add_argument("--checkpoint", type=str, default="/home/het22213/myprojs/alaska_proj/checkpoints/sam_vit_b_01ec64.pth", help="Pretrained base SAM checkpoint (.pth)")
-    parser.add_argument("--out-dir", type=str, default="/home/het22213/myprojs/alaska_proj/new_data_filtered", help="Output directory")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+    parser = argparse.ArgumentParser(description="Evaluate fine-tuned SAM on test set tiles")
+    parser.add_argument("--data-dir", type=str, default=os.path.join(repo_root, "data", "training_dataset"), help="Directory containing dataset tiles")
+    parser.add_argument("--model-path", type=str, default=os.path.join(repo_root, "outputs", "best_sam_coastal_model.pth"), help="Fine-tuned SAM weights (.pth)")
+    parser.add_argument("--checkpoint", type=str, default=os.path.join(repo_root, "checkpoints", "sam_vit_b_01ec64.pth"), help="Pretrained base SAM checkpoint (.pth)")
+    parser.add_argument("--out-dir", type=str, default=os.path.join(repo_root, "outputs"), help="Output directory")
     args = parser.parse_args()
     evaluate_sam_test_set(args.data_dir, args.model_path, args.checkpoint, args.out_dir)
 
