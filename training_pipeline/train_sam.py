@@ -19,6 +19,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
+from sam_mask_pairing import resolve_sam_mask_path
 import matplotlib.pyplot as plt
 
 try:
@@ -84,10 +85,9 @@ class SAMCoastalDataset(Dataset):
         img_path = self.image_files[idx]
         img_name = os.path.basename(img_path)
 
-        mask_name = img_name.replace("_clip_", "_concatenated_ndwi_mask_clip_")
-        mask_path = os.path.join(self.data_dir, mask_name)
-        if not os.path.exists(mask_path):
-            mask_path = os.path.join(self.data_dir, img_name.replace("_clip_", "_concatenated_ndwi_mask_"))
+        mask_path = resolve_sam_mask_path(self.data_dir, img_name)
+        if mask_path is None:
+            raise FileNotFoundError(f"No matching mask found for image tile: {img_name}")
 
         with rio.open(img_path) as src:
             img_raw = src.read([3, 2, 1])  # RGB (3, H, W)

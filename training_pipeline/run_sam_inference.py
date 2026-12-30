@@ -18,6 +18,7 @@ import cv2
 import torch
 import torch.nn.functional as F
 import scipy.ndimage as ndimage
+from sam_mask_pairing import resolve_sam_mask_path
 import matplotlib.pyplot as plt
 
 try:
@@ -98,12 +99,8 @@ def evaluate_sam_test_set(data_dir, model_path, checkpoint_path, out_dir):
 
     for idx, img_path in enumerate(test_files):
         img_name = os.path.basename(img_path)
-        mask_name = img_name.replace("_clip_", "_concatenated_ndwi_mask_clip_")
-        mask_path = os.path.join(data_dir, mask_name)
-        if not os.path.exists(mask_path):
-            mask_path = os.path.join(data_dir, img_name.replace("_clip_", "_concatenated_ndwi_mask_"))
-
-        if not os.path.exists(mask_path):
+        mask_path = resolve_sam_mask_path(data_dir, img_name)
+        if mask_path is None:
             continue
 
         try:
